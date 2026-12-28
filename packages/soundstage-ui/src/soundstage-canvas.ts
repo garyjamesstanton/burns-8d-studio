@@ -166,8 +166,11 @@ export class SoundstageCanvas {
 
   private getPolarMetrics() {
     const cx = this.width / 2;
-    const cy = this.height / 2;
-    const radiusPx = Math.max(80, Math.min(this.width, this.height) * 0.43);
+    const topPad = 24;
+    const bottomPad = 38;
+    const availH = Math.max(140, this.height - topPad - bottomPad);
+    const cy = topPad + availH / 2;
+    const radiusPx = Math.max(70, Math.min(this.width * 0.39, availH * 0.44));
     const scale = radiusPx / MAX_STAGE_RADIUS_METERS;
     return { cx, cy, radiusPx, scale };
   }
@@ -467,15 +470,21 @@ export class SoundstageCanvas {
 
     // Helper overlay badge
     ctx.fillStyle = 'rgba(148, 163, 184, 0.72)';
-    ctx.font = '500 11px Inter, system-ui, sans-serif';
-    ctx.textAlign = 'left';
+    ctx.font = '500 10.5px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
     const hint =
       this.toolMode === 'draw-path'
-        ? 'Draw a loop around the listener for the selected stem'
+        ? this.width < 480
+          ? 'Draw a loop around the listener'
+          : 'Draw a loop around the listener for the selected stem'
         : this.viewMode === 'dome3d'
-          ? 'Drag orb to move • Shift+drag / wheel for height • Drag background to orbit'
-          : 'Drag orb to move • Shift+drag or wheel for elevation';
-    ctx.fillText(hint, 14, this.height - 12);
+          ? this.width < 480
+            ? 'Drag orb to move • Drag space to orbit'
+            : 'Drag orb to move • Shift+drag / wheel for height • Drag background to orbit'
+          : this.width < 480
+            ? 'Drag orb to move • Use Inspector for height'
+            : 'Drag orb to move • Shift+drag or wheel for elevation';
+    ctx.fillText(hint, this.width / 2, this.height - 8);
 
     ctx.restore();
   }
