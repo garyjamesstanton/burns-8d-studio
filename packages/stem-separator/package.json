@@ -1,0 +1,26 @@
+{
+  "name": "@burns-8d/stem-separator",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "100% browser-local AI stem separation (HT-Demucs 4-stem & 6-stem WebGPU + MDX-Net lead/backing vocal split), resumable IndexedDB checkpoints, and multi-track stem importer.",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "README.md"],
+  "dependencies": {
+    "@burns-8d/core": "*",
+    "onnxruntime-web": "^1.29.0",
+    "web-audio-separation": "latest"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "MIT"
+}

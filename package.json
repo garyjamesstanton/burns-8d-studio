@@ -1,0 +1,28 @@
+{
+  "name": "burns-8d-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "100% browser-local 8D binaural spatial audio studio with AI stem isolation, interactive 2D/3D soundstage, custom trajectories, and lossless export.",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @burns-8d/core && npm run build -w @burns-8d/trajectories && npm run build -w @burns-8d/binaural-engine && npm run build -w @burns-8d/stem-separator && npm run build -w @burns-8d/soundstage-ui && npm run build -w @burns-8d/web",
+    "dev": "npm run dev -w @burns-8d/web",
+    "preview": "npm run preview -w @burns-8d/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

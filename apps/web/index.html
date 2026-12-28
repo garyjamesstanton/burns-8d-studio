@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0b1120" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="/manifest.json" />
+    <title>Burns 8D Studio — Binaural Spatial Audio &amp; AI Stem Studio</title>
+  </head>
+  <body>
+    <div id="app" class="studio-shell">
+      <!-- Top Transport & Header Bar -->
+      <header class="topbar">
+        <div class="brand">
+          <img src="/icon.svg" alt="Burns 8D Studio" class="brand-icon" />
+          <div class="brand-text">
+            <span class="brand-name">Burns 8D Studio</span>
+            <span class="brand-sub" id="projectTitle">Load a track or try the 5-stem demo</span>
+          </div>
+        </div>
+
+        <div class="file-actions">
+          <label class="btn btn-secondary" title="Load a stereo song (MP3, WAV, FLAC, OGG, M4A)">
+            Load Track
+            <input type="file" id="inputTrack" accept="audio/*" hidden />
+          </label>
+          <label class="btn btn-secondary" title="Import multiple pre-split stem files at once">
+            Import Stems
+            <input type="file" id="inputStems" accept="audio/*" multiple hidden />
+          </label>
+          <button class="btn btn-accent" id="btnLoadDemo" type="button">Try 5-Stem Demo</button>
+        </div>
+
+        <div class="transport">
+          <button class="icon-btn" id="btnStop" type="button" title="Stop" aria-label="Stop">■</button>
+          <button class="icon-btn play-btn" id="btnPlayPause" type="button" title="Play / Pause (Space)" aria-label="Play or Pause">▶</button>
+          <button class="icon-btn active" id="btnLoop" type="button" title="Toggle Loop" aria-label="Toggle Loop">↻</button>
+          <span class="time-readout" id="timeReadout">0:00 / 0:00</span>
+        </div>
+
+        <div class="master-actions">
+          <button class="btn btn-pill" id="btnBypass" type="button" title="Compare 8D binaural output against original dry mix">
+            <span class="dot"></span>
+            <span id="bypassLabel">8D Binaural</span>
+          </button>
+          <button class="btn btn-rec" id="btnRecordAuto" type="button" title="Record automation keyframes while dragging stems during playback">
+            ● Rec
+          </button>
+          <button class="btn btn-primary" id="btnOpenExport" type="button">Export</button>
+        </div>
+      </header>
+
+      <!-- Main 3-column Studio Workspace -->
+      <main class="workspace">
+        <!-- Left Sidebar: Presets / AI Stems / Room Acoustics -->
+        <aside class="panel panel-left">
+          <nav class="tabs" role="tablist">
+            <button class="tab active" data-tab="presets" type="button">Presets</button>
+            <button class="tab" data-tab="ai" type="button">AI Stems</button>
+            <button class="tab" data-tab="room" type="button">Room</button>
+          </nav>
+
+          <!-- Tab: Presets -->
+          <section class="tab-pane active" id="tab-presets">
+            <div class="section-head">
+              <h2>Spatial Presets</h2>
+              <div class="mini-actions">
+                <button class="mini-btn" id="btnSavePreset" type="button" title="Save current stage as custom preset">Save</button>
+                <button class="mini-btn" id="btnExportPreset" type="button" title="Download active preset JSON">JSON</button>
+                <label class="mini-btn" title="Import preset JSON">
+                  Import
+                  <input type="file" id="inputPresetJson" accept="application/json,.json" hidden />
+                </label>
+              </div>
+            </div>
+            <div id="presetList" class="preset-list"></div>
+          </section>
+
+          <!-- Tab: AI Stem Isolation -->
+          <section class="tab-pane" id="tab-ai">
+            <div class="section-head">
+              <h2>Local AI Isolation</h2>
+              <span class="badge">WebGPU / WASM</span>
+            </div>
+            <p class="helper-copy">
+              Runs 100% on your device with zero uploads. Models cache locally after first use.
+            </p>
+
+            <label class="field">
+              <span>AI Model</span>
+              <select id="selectAiModel">
+                <option value="htdemucs_4s">HT-Demucs 4-Stem (~181 MB)</option>
+                <option value="htdemucs_6s">HT-Demucs 6-Stem WebGPU (~258 MB)</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Separation Quality</span>
+              <select id="selectAiQuality">
+                <option value="balanced">Balanced (25% overlap, faster)</option>
+                <option value="high">High Fidelity (50% overlap, cleaner)</option>
+              </select>
+            </label>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="chkSplitLeadBacking" checked />
+              <span>Split Lead &amp; Backing Vocals (adds ~50 MB Karaoke 2 cascade)</span>
+            </label>
+
+            <div class="ai-buttons">
+              <button class="btn btn-primary full" id="btnRunAi" type="button">Isolate Stems</button>
+              <button class="btn btn-secondary" id="btnPauseAi" type="button" hidden>Pause</button>
+              <button class="btn btn-secondary" id="btnStopAi" type="button" hidden>Stop</button>
+            </div>
+
+            <div class="progress-box" id="aiProgressBox" hidden>
+              <div class="progress-header">
+                <span id="aiStatusMsg">Preparing…</span>
+                <span id="aiPercent">0%</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="aiProgressFill" style="width: 0%"></div>
+              </div>
+              <div class="progress-detail" id="aiProgressDetail"></div>
+            </div>
+
+            <div class="cache-card">
+              <div>
+                <strong>Local Model Cache</strong>
+                <div class="helper-copy" id="cacheStatusText">Checking browser cache…</div>
+              </div>
+              <button class="mini-btn" id="btnClearCache" type="button">Clear</button>
+            </div>
+
+            <div class="note-card">
+              <strong>A Cappella Tip:</strong> Browser AI cleanly isolates drums, bass, guitar, piano, other, lead vocal, and backing harmonies. For 5 individual singers (e.g. Pentatonix multitracks), use <em>Import Stems</em> above to place every voice independently.
+            </div>
+          </section>
+
+          <!-- Tab: Room Acoustics -->
+          <section class="tab-pane" id="tab-room">
+            <div class="section-head">
+              <h2>Virtual Room</h2>
+              <span class="badge">HRTF + IR</span>
+            </div>
+
+            <label class="field">
+              <span>Acoustic Space</span>
+              <select id="selectRoomPreset"></select>
+            </label>
+            <p class="helper-copy" id="roomPresetDesc"></p>
+
+            <label class="slider-field">
+              <div class="slider-head">
+                <span>Reverb Wet Mix</span>
+                <span id="valWetMix">34%</span>
+              </div>
+              <input type="range" id="rangeWetMix" min="0" max="100" value="34" />
+            </label>
+
+            <label class="slider-field">
+              <div class="slider-head">
+                <span>Early Wall Reflections</span>
+                <span id="valEarlyMix">28%</span>
+              </div>
+              <input type="range" id="rangeEarlyMix" min="0" max="100" value="28" />
+            </label>
+
+            <label class="slider-field">
+              <div class="slider-head">
+                <span>Room Size</span>
+                <span id="valRoomSize">1.15×</span>
+              </div>
+              <input type="range" id="rangeRoomSize" min="50" max="200" value="115" />
+            </label>
+
+            <label class="slider-field">
+              <div class="slider-head">
+                <span>Sub-Bass Anchor Crossover</span>
+                <span id="valBassHz">110 Hz</span>
+              </div>
+              <input type="range" id="rangeBassHz" min="60" max="180" value="110" />
+            </label>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="chkAirAbsorption" checked />
+              <span>Distance air-absorption high-frequency roll-off</span>
+            </label>
+
+            <label class="slider-field">
+              <div class="slider-head">
+                <span>Project BPM (for bar-synced orbits)</span>
+                <span id="valBpm">120 BPM</span>
+              </div>
+              <input type="range" id="rangeBpm" min="60" max="190" value="120" />
+            </label>
+          </section>
+        </aside>
+
+        <!-- Center Interactive Soundstage + Timeline -->
+        <section class="stage-column">
+          <div class="stage-toolbar">
+            <div class="segmented" role="group" aria-label="Soundstage View">
+              <button class="seg-btn active" id="btnViewPolar" type="button">2D Polar</button>
+              <button class="seg-btn" id="btnViewDome" type="button">3D Dome</button>
+            </div>
+            <div class="segmented" role="group" aria-label="Stage Tool">
+              <button class="seg-btn active" id="btnToolSelect" type="button">Drag Orbs</button>
+              <button class="seg-btn" id="btnToolDraw" type="button">Draw Path</button>
+            </div>
+            <button class="mini-btn" id="btnResetTrails" type="button">Clear Trails</button>
+            <div class="headphones-badge" title="Binaural HRTF cues require stereo headphones for full 360° externalization">
+              🎧 Headphones Best
+            </div>
+          </div>
+
+          <div id="soundstageMount" class="soundstage-mount"></div>
+
+          <!-- Bottom Timeline & Automation Strip -->
+          <div class="timeline-strip">
+            <div class="timeline-header">
+              <span>Timeline &amp; Automation (<span id="timelineStemLabel">No stem</span>)</span>
+              <div class="mini-actions">
+                <span id="keyframeCountBadge" class="badge subtle">0 keyframes</span>
+                <button class="mini-btn" id="btnSimplifyAuto" type="button">Smooth</button>
+                <button class="mini-btn" id="btnClearAuto" type="button">Clear</button>
+              </div>
+            </div>
+            <canvas id="timelineCanvas" class="timeline-canvas" height="64"></canvas>
+          </div>
+        </section>
+
+        <!-- Right Sidebar: Stem Mixer & Selected Stem Inspector -->
+        <aside class="panel panel-right">
+          <div class="section-head">
+            <h2>Stem Mixer</h2>
+            <span class="badge subtle" id="stemCountBadge">0 stems</span>
+          </div>
+          <div id="stemList" class="stem-list">
+            <div class="empty-state">
+              Load a track, import multi-stems, or click <strong>Try 5-Stem Demo</strong> to start spatializing.
+            </div>
+          </div>
+
+          <hr class="divider" />
+
+          <div id="inspectorPane" class="inspector-pane">
+            <div class="section-head">
+              <h2>Spatial Inspector</h2>
+              <span class="badge" id="inspRoleBadge">—</span>
+            </div>
+            <p class="helper-copy" id="inspEmpty">Select any stem orb or mixer row to customize its motion.</p>
+
+            <div id="inspControls" hidden>
+              <label class="field">
+                <span>Motion Pattern</span>
+                <select id="selectMotionType">
+                  <option value="static">Static (Manual Position)</option>
+                  <option value="orbit">Orbit (360° Circle / Ellipse)</option>
+                  <option value="figure8">Figure-8 (Infinity Weave)</option>
+                  <option value="pendulum">Pendulum (Arc Sweep)</option>
+                  <option value="helix">Helix (Orbit + Vertical Wave)</option>
+                  <option value="breathe">Breathe (Intimate Radial Pulse)</option>
+                  <option value="customPath">Custom Drawn Path</option>
+                  <option value="automation">Recorded Automation</option>
+                </select>
+              </label>
+
+              <div class="grid-2">
+                <label class="field">
+                  <span>Direction</span>
+                  <select id="selectDirection">
+                    <option value="1">Clockwise</option>
+                    <option value="-1">Counter-CW</option>
+                  </select>
+                </label>
+                <label class="checkbox-row compact">
+                  <input type="checkbox" id="chkSyncBpm" />
+                  <span>Sync BPM</span>
+                </label>
+              </div>
+
+              <label class="slider-field" id="rowSpeedHz">
+                <div class="slider-head">
+                  <span>Motion Speed</span>
+                  <span id="valSpeedHz">0.09 Hz</span>
+                </div>
+                <input type="range" id="rangeSpeedHz" min="1" max="40" value="9" />
+              </label>
+
+              <label class="slider-field" id="rowBarsPerCycle" hidden>
+                <div class="slider-head">
+                  <span>Cycle Length</span>
+                  <span id="valBarsPerCycle">8 bars</span>
+                </div>
+                <input type="range" id="rangeBarsPerCycle" min="1" max="16" value="8" />
+              </label>
+
+              <label class="slider-field">
+                <div class="slider-head">
+                  <span>Distance / Radius</span>
+                  <span id="valRadius">2.2 m</span>
+                </div>
+                <input type="range" id="rangeRadius" min="40" max="500" value="220" />
+              </label>
+
+              <label class="slider-field">
+                <div class="slider-head">
+                  <span>Elevation (Height)</span>
+                  <span id="valElevation">0°</span>
+                </div>
+                <input type="range" id="rangeElevation" min="-45" max="45" value="0" />
+              </label>
+
+              <label class="slider-field">
+                <div class="slider-head">
+                  <span>Stereo Spread</span>
+                  <span id="valSpread">24°</span>
+                </div>
+                <input type="range" id="rangeSpread" min="0" max="120" value="24" />
+              </label>
+
+              <label class="slider-field">
+                <div class="slider-head">
+                  <span>Orbit Tilt</span>
+                  <span id="valTilt">0°</span>
+                </div>
+                <input type="range" id="rangeTilt" min="-30" max="30" value="0" />
+              </label>
+
+              <label class="checkbox-row">
+                <input type="checkbox" id="chkBassAnchor" />
+                <span>Anchor sub-bass tightly in mono center</span>
+              </label>
+            </div>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <!-- Export Modal -->
+    <div class="modal-backdrop" id="exportModal" hidden>
+      <div class="modal">
+        <div class="modal-header">
+          <h2>Export Binaural 8D Audio</h2>
+          <button class="icon-btn" id="btnCloseExport" type="button" aria-label="Close">×</button>
+        </div>
+        <p class="helper-copy">
+          Renders offline through the identical HRTF spatializer, room reverb, bass anchor, and limiter used in live preview.
+        </p>
+
+        <div class="format-grid">
+          <label class="format-card">
+            <input type="radio" name="exportFmt" value="wav24" checked />
+            <div>
+              <strong>WAV 24-bit PCM</strong>
+              <span>Studio lossless (144 dB)</span>
+            </div>
+          </label>
+          <label class="format-card">
+            <input type="radio" name="exportFmt" value="wav32f" />
+            <div>
+              <strong>WAV 32-bit Float</strong>
+              <span>Full headroom master</span>
+            </div>
+          </label>
+          <label class="format-card">
+            <input type="radio" name="exportFmt" value="wav16" />
+            <div>
+              <strong>WAV 16-bit PCM</strong>
+              <span>CD quality + TPDF dither</span>
+            </div>
+          </label>
+          <label class="format-card">
+            <input type="radio" name="exportFmt" value="mp3" />
+            <div>
+              <strong>MP3 320 kbps</strong>
+              <span>Max quality CBR shareable</span>
+            </div>
+          </label>
+        </div>
+
+        <div class="progress-box" id="exportProgressBox" hidden>
+          <div class="progress-header">
+            <span id="exportStatusMsg">Preparing render…</span>
+            <span id="exportPercent">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="exportProgressFill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button class="btn btn-secondary" id="btnCancelExport" type="button">Cancel</button>
+          <button class="btn btn-primary" id="btnStartExport" type="button">Render &amp; Download</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" hidden></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

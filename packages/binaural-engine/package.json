@@ -1,0 +1,26 @@
+{
+  "name": "@burns-8d/binaural-engine",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Web Audio HRTF binaural spatializer, dual-panner stereo spread, Linkwitz-Riley bass anchor crossover, deterministic room reverb, offline WAV/MP3 exporter, and 5-stem demo synth.",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "README.md"],
+  "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
+    "@burns-8d/core": "*",
+    "@burns-8d/trajectories": "*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "MIT"
+}

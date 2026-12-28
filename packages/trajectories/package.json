@@ -1,0 +1,24 @@
+{
+  "name": "@burns-8d/trajectories",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Motion curve evaluators, Catmull-Rom keyframe automation, path simplification, and curated 8D spatial presets.",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "README.md"],
+  "dependencies": {
+    "@burns-8d/core": "*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "license": "MIT"
+}

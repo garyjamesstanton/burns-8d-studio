@@ -1,0 +1,16 @@
+{
+  "name": "Burns 8D Studio",
+  "short_name": "Burns 8D",
+  "description": "100% browser-local binaural 8D spatial audio studio with AI stem isolation and 3D soundstage editing.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#060a14",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

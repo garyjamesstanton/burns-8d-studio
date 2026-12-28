@@ -1,0 +1,23 @@
+{
+  "name": "@burns-8d/web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Burns 8D Studio web application — zero-backend browser spatial audio studio.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@burns-8d/binaural-engine": "*",
+    "@burns-8d/core": "*",
+    "@burns-8d/soundstage-ui": "*",
+    "@burns-8d/stem-separator": "*",
+    "@burns-8d/trajectories": "*"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}
