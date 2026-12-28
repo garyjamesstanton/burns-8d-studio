@@ -17,10 +17,14 @@
           <div class="brand-text">
             <span class="brand-name">Burns 8D Studio</span>
             <span class="brand-sub" id="projectTitle">Load a track or try the 5-stem demo</span>
+            <span class="save-status" id="saveStatus" hidden>Saved locally</span>
           </div>
         </div>
 
         <div class="file-actions">
+          <button class="btn btn-secondary" id="btnOpenLibrary" type="button" title="Browse locally saved projects and AI stems">
+            Projects <span class="badge subtle" id="libraryCountBadge">0</span>
+          </button>
           <label class="btn btn-secondary" title="Load a stereo song (MP3, WAV, FLAC, OGG, M4A)">
             Load Track
             <input type="file" id="inputTrack" accept="audio/*" hidden />
@@ -104,8 +108,8 @@
             </label>
 
             <label class="checkbox-row">
-              <input type="checkbox" id="chkSplitLeadBacking" checked />
-              <span>Split Lead &amp; Backing Vocals (adds ~50 MB Karaoke 2 cascade)</span>
+              <input type="checkbox" id="chkSplitLeadBacking" />
+              <span>Split Lead &amp; Backing Vocals (optional ~50 MB Karaoke 2 cascade)</span>
             </label>
 
             <div class="ai-buttons">
@@ -123,6 +127,16 @@
                 <div class="progress-fill" id="aiProgressFill" style="width: 0%"></div>
               </div>
               <div class="progress-detail" id="aiProgressDetail"></div>
+            </div>
+
+            <div class="saved-stems-section" id="savedStemsSection">
+              <div class="section-head">
+                <h2>Saved Stems</h2>
+                <span class="badge subtle" id="savedStemsCount">0 saved</span>
+              </div>
+              <div id="savedStemsList" class="saved-stems-list">
+                <div class="helper-copy">Load a track to save original audio &amp; separated 32-bit float stems locally.</div>
+              </div>
             </div>
 
             <div class="cache-card">
@@ -337,6 +351,45 @@
           </div>
         </aside>
       </main>
+    </div>
+
+    <!-- Projects & Folders Library Modal -->
+    <div class="modal-backdrop" id="libraryModal" hidden>
+      <div class="modal modal-wide">
+        <div class="modal-header">
+          <div>
+            <h2>Local Projects Library</h2>
+            <p class="helper-copy">Stored on this device in lossless 32-bit float — never lose separated AI stems on refresh.</p>
+          </div>
+          <button class="icon-btn" id="btnCloseLibrary" type="button" aria-label="Close">×</button>
+        </div>
+
+        <div class="library-toolbar">
+          <input type="search" id="inputLibrarySearch" class="search-input" placeholder="Search projects & folders…" />
+          <button class="btn btn-secondary" id="btnNewFolder" type="button">+ New Folder</button>
+        </div>
+
+        <nav class="breadcrumbs" id="libraryBreadcrumbs" aria-label="Folders"></nav>
+
+        <div class="library-body" id="libraryBody">
+          <div id="libraryFolders" class="library-folders"></div>
+          <div id="libraryProjects" class="library-projects"></div>
+        </div>
+
+        <div class="library-footer">
+          <span class="helper-copy" id="libraryStorageText">Checking local storage…</span>
+          <div class="mini-actions">
+            <label class="btn btn-secondary">
+              New Track
+              <input type="file" id="inputLibTrack" accept="audio/*" hidden />
+            </label>
+            <label class="btn btn-secondary">
+              Import Stems
+              <input type="file" id="inputLibStems" accept="audio/*" multiple hidden />
+            </label>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Export Modal -->

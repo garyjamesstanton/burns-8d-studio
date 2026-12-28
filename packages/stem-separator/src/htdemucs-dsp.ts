@@ -391,3 +391,57 @@ export function computeChunkOffsets(
   offsets.push(Math.max(0, totalSamples - segmentSamples));
   return offsets;
 }
+
+/**
+ * Classifies HT-Demucs 4-stem ONNX output tensors strictly by shape rather than
+ * assuming outputNames[0]/[1] order (prevents feeding 5D spectrogram bins as raw PCM audio).
+ */
+export function classifyHtDemucsOutputs(
+  outputs: Record<string, { dims: readonly number[]; data: Float32Array }>
+): { timeData: Float32Array | null; freqData: Float32Array | null } {
+  let timeData: Float32Array | null = null;
+  let freqData: Float32Array | null = null;
+  for (const tensor of Object.values(outputs)) {
+    if (!tensor) continue;
+    if (tensor.dims.length === 4 && tensor.dims[2] === 2) {
+      timeData = tensor.data;
+    } else if (tensor.dims.length === 5 && tensor.dims[2] === 4) {
+      freqData = tensor.data;
+    }
+  }
+  return { timeData, freqData };
+}
+
+/**
+ * Classic Demucs triangular crossfade window peaking at 1.0 in the midpoint and
+ * tapering smoothly to > 0 at segment boundaries for overlap-add reconstruction.
+ */
+export function demucsTriangularWindow(segmentSamples: number): Float32Array {
+  const weights = new Float32Array(segmentSamples);
+  const half = Math.floor(segmentSamples / 2);
+  for (let i = 0; i < half; i++) {
+    weights[i] = (i + 1) / half;
+  }
+  for (let i = half; i < segmentSamples; i++) {
+    weights[i] = (segmentSamples - i) / (segmentSamples - half);
+  }
+  return weights;
+}
+
+/**
+ * Verifies every sample across all stems in a chunk is finite and within plausible audio bounds.
+ * Catches corrupted mobile WebGPU shader outputs (NaN/Inf/exploding values) so we can fall back to WASM.
+ */
+export function validateStemChunkFinite(chunkStems: Float32Array[], maxAbs = 15): boolean {
+  if (chunkStems.length === 0) return false;
+  for (const stem of chunkStems) {
+    if (stem.length === 0) return false;
+    for (let i = 0; i < stem.length; i++) {
+      const v = stem[i];
+      if (!Number.isFinite(v) || Math.abs(v) > maxAbs) {
+        return false;
+      }
+    }
+  }
+  return true;
+}

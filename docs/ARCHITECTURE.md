@@ -39,6 +39,6 @@ All persistence happens on the user's device:
 
 | Store | Name | Purpose |
 |---|---|---|
-| IndexedDB | `burns-8d-studio` | Custom user-saved presets (`customPresets`) and latest spatial project manifest (`appState`). |
-| IndexedDB | `burns-8d-checkpoints` | Completed 32-bit float stem separation chunks (`chunks`) and job metadata (`jobs`) for pause/resume. |
+| IndexedDB | `burns_8d_library_v2` | **Projects & Folders Library** (`folders`, `projects`, `audio_blobs` storing untouched source files & bit-exact 32-bit IEEE Float planar stereo stem Blobs per saved stem version, `customPresets`, and `appState.lastOpenProjectId` for automatic reload). Requests `navigator.storage.persist()` so browsers preserve stems across refreshes. |
+| IndexedDB | `burns-8d-checkpoints` | Completed 32-bit float stem separation chunks (`chunks`) and job metadata (`jobs`) for pause/resume, keyed by `projectId:modelId:quality`. |
 | Cache API | `burns-8d-models` | Downloaded ONNX neural network weights cached after first use. |

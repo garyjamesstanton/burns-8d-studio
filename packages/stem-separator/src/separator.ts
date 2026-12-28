@@ -15,13 +15,16 @@ import {
 } from './checkpoint-store';
 import {
   buildChunkWeightWindow,
+  classifyHtDemucsOutputs,
   computeChunkOffsets,
+  demucsTriangularWindow,
   extractHtDemucsTrackWaveform,
   HTDEMUCS_SAMPLE_RATE,
   HTDEMUCS_SEGMENT_SAMPLES,
   HTDEMUCS_SPEC_BINS,
   HTDEMUCS_SPEC_FRAMES,
   prepareHtDemucsInputs,
+  validateStemChunkFinite,
 } from './htdemucs-dsp';
 import { MDX_KARAOKE_PARAMS, SEPARATION_MODELS } from './models';
 
@@ -113,20 +116,23 @@ async function detectWebGpuAvailable(): Promise<boolean> {
 }
 
 async function createOrtSession(
-  modelBytes: Uint8Array
-): Promise<{ session: ort.InferenceSession; backendLabel: string }> {
+  modelBytes: Uint8Array,
+  preferWebGpu = true
+): Promise<{ session: ort.InferenceSession; usedWebGpu: boolean; backendLabel: string }> {
   configureOrtWasm();
-  const hasWebGpu = await detectWebGpuAvailable();
-  if (hasWebGpu) {
-    try {
-      const session = await ort.InferenceSession.create(modelBytes, {
-        executionProviders: ['webgpu', 'wasm'],
-        graphOptimizationLevel: 'basic',
-        logSeverityLevel: 3,
-      });
-      return { session, backendLabel: 'WebGPU' };
-    } catch {
-      // Fall back cleanly to multi-threaded CPU WASM
+  if (preferWebGpu) {
+    const hasWebGpu = await detectWebGpuAvailable();
+    if (hasWebGpu) {
+      try {
+        const session = await ort.InferenceSession.create(modelBytes, {
+          executionProviders: ['webgpu', 'wasm'],
+          graphOptimizationLevel: 'basic',
+          logSeverityLevel: 3,
+        });
+        return { session, usedWebGpu: true, backendLabel: 'WebGPU' };
+      } catch (err) {
+        console.warn('WebGPU session init failed, falling back to CPU WASM:', err);
+      }
     }
   }
   const session = await ort.InferenceSession.create(modelBytes, {
@@ -136,7 +142,7 @@ async function createOrtSession(
   });
   const threads =
     typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated ? 'Multi-Thread WASM' : 'WASM CPU';
-  return { session, backendLabel: threads };
+  return { session, usedWebGpu: false, backendLabel: threads };
 }
 
 async function resampleToStereo44k(input: AudioBuffer): Promise<{ left: Float32Array; right: Float32Array }> {
@@ -233,7 +239,7 @@ export class StemSeparator {
         detail: `~${spec.sizeMb} MB (cached locally after first download)`,
       });
 
-      const modelBytes = await fetchModelWithCache(
+      let modelBytes: Uint8Array | null = await fetchModelWithCache(
         spec.downloadUrl,
         spec.sizeMb,
         (pct, detail) => {
@@ -255,9 +261,14 @@ export class StemSeparator {
         percent: 25,
       });
 
-      const created = await createOrtSession(modelBytes);
+      const created = await createOrtSession(modelBytes, true);
       session = created.session;
-      const backendLabel = created.backendLabel;
+      let usedWebGpu = created.usedWebGpu;
+      let backendLabel = created.backendLabel;
+      let webGpuVerified = !usedWebGpu;
+      if (!usedWebGpu) {
+        modelBytes = null;
+      }
 
       const { left, right } = await resampleToStereo44k(opts.audioBuffer);
       const totalSamples = left.length;
@@ -265,7 +276,10 @@ export class StemSeparator {
       const stemRoles = spec.stems;
       const stemCount = stemRoles.length;
 
-      const weights = buildChunkWeightWindow(HTDEMUCS_SEGMENT_SAMPLES, overlapRatio);
+      const weights =
+        spec.architecture === 'htdemucs_6s_webgpu'
+          ? buildChunkWeightWindow(HTDEMUCS_SEGMENT_SAMPLES, overlapRatio)
+          : demucsTriangularWindow(HTDEMUCS_SEGMENT_SAMPLES);
       const outLefts = stemRoles.map(() => new Float32Array(totalSamples));
       const outRights = stemRoles.map(() => new Float32Array(totalSamples));
       const weightSum = new Float32Array(totalSamples);
@@ -298,6 +312,85 @@ export class StemSeparator {
         });
       }
 
+      const runSingleChunk = async (stereoFlat: Float32Array): Promise<Float32Array[]> => {
+        const activeSession = session!;
+        const createdInputs: ort.Tensor[] = [];
+        let results: ort.InferenceSession.OnnxValueMapType | null = null;
+
+        try {
+          if (spec.architecture === 'htdemucs_6s_webgpu') {
+            const inputName = activeSession.inputNames[0] ?? 'mix';
+            const inputTensor = new ort.Tensor('float32', stereoFlat, [1, 2, HTDEMUCS_SEGMENT_SAMPLES]);
+            createdInputs.push(inputTensor);
+            results = await activeSession.run({ [inputName]: inputTensor });
+            const outName = activeSession.outputNames[0] ?? Object.keys(results)[0];
+            const outTensor = results[outName];
+            if (
+              !outTensor ||
+              outTensor.dims.length !== 4 ||
+              outTensor.dims[1] !== 6 ||
+              outTensor.dims[2] !== 2
+            ) {
+              throw new Error(
+                `Unexpected HT-Demucs 6-stem output shape: [${outTensor?.dims?.join(', ') ?? 'missing'}]`
+              );
+            }
+            const outData = outTensor.data as Float32Array;
+            const stems: Float32Array[] = [];
+            for (let s = 0; s < stemCount; s++) {
+              const base = s * 2 * HTDEMUCS_SEGMENT_SAMPLES;
+              stems.push(outData.slice(base, base + 2 * HTDEMUCS_SEGMENT_SAMPLES));
+            }
+            return stems;
+          } else {
+            const { waveform, magSpec } = prepareHtDemucsInputs(stereoFlat);
+            const waveformTensor = new ort.Tensor('float32', waveform, [1, 2, HTDEMUCS_SEGMENT_SAMPLES]);
+            createdInputs.push(waveformTensor);
+            const feeds: Record<string, ort.Tensor> = {
+              [activeSession.inputNames[0]]: waveformTensor,
+            };
+            if (activeSession.inputNames.length > 1) {
+              const magSpecTensor = new ort.Tensor('float32', magSpec, [
+                1,
+                4,
+                HTDEMUCS_SPEC_BINS,
+                HTDEMUCS_SPEC_FRAMES,
+              ]);
+              createdInputs.push(magSpecTensor);
+              feeds[activeSession.inputNames[1]] = magSpecTensor;
+            }
+            results = await activeSession.run(feeds);
+
+            // Classify strictly by tensor dims — never assume outputNames order
+            const classifiedInput: Record<string, { dims: readonly number[]; data: Float32Array }> = {};
+            for (const outName of activeSession.outputNames) {
+              const t = results[outName];
+              if (t) {
+                classifiedInput[outName] = { dims: t.dims, data: t.data as Float32Array };
+              }
+            }
+            const { timeData, freqData } = classifyHtDemucsOutputs(classifiedInput);
+            if (!timeData) {
+              throw new Error('HT-Demucs did not return expected 4D stereo waveform output tensor.');
+            }
+            const stems: Float32Array[] = [];
+            for (let s = 0; s < stemCount; s++) {
+              stems.push(extractHtDemucsTrackWaveform(timeData, freqData, s));
+            }
+            return stems;
+          }
+        } finally {
+          for (const t of createdInputs) {
+            t.dispose?.();
+          }
+          if (results) {
+            for (const outName of Object.keys(results)) {
+              results[outName]?.dispose?.();
+            }
+          }
+        }
+      };
+
       const startedAt = performance.now();
       let processedNewChunks = 0;
 
@@ -314,42 +407,38 @@ export class StemSeparator {
             stereoFlat[HTDEMUCS_SEGMENT_SAMPLES + i] = right[start + i];
           }
 
-          if (spec.architecture === 'htdemucs_6s_webgpu') {
-            const inputName = session.inputNames[0] ?? 'mix';
-            const inputTensor = new ort.Tensor('float32', stereoFlat, [1, 2, HTDEMUCS_SEGMENT_SAMPLES]);
-            const results = await session.run({ [inputName]: inputTensor });
-            const outName = session.outputNames[0] ?? Object.keys(results)[0];
-            const outData = results[outName].data as Float32Array;
-            chunkStems = [];
-            for (let s = 0; s < stemCount; s++) {
-              const base = s * 2 * HTDEMUCS_SEGMENT_SAMPLES;
-              chunkStems.push(outData.slice(base, base + 2 * HTDEMUCS_SEGMENT_SAMPLES));
+          try {
+            chunkStems = await runSingleChunk(stereoFlat);
+            if (usedWebGpu && !webGpuVerified && !validateStemChunkFinite(chunkStems)) {
+              throw new Error('WebGPU produced non-finite or clipped stem output.');
             }
-          } else {
-            const { waveform, magSpec } = prepareHtDemucsInputs(stereoFlat);
-            const feeds: Record<string, ort.Tensor> = {};
-            const timeInName = session.inputNames.find((n) => n.toLowerCase().includes('input')) ?? session.inputNames[0];
-            const specInName = session.inputNames.find((n) => n !== timeInName) ?? session.inputNames[1];
-            feeds[timeInName] = new ort.Tensor('float32', waveform, [1, 2, HTDEMUCS_SEGMENT_SAMPLES]);
-            if (specInName) {
-              feeds[specInName] = new ort.Tensor('float32', magSpec, [
-                1,
-                4,
-                HTDEMUCS_SPEC_BINS,
-                HTDEMUCS_SPEC_FRAMES,
-              ]);
+          } catch (runErr) {
+            if (usedWebGpu && !webGpuVerified && modelBytes) {
+              console.warn('WebGPU chunk failed validation/inference; switching to CPU WASM:', runErr);
+              try {
+                await session?.release?.();
+              } catch {
+                // Ignore
+              }
+              const fallback = await createOrtSession(modelBytes, false);
+              session = fallback.session;
+              usedWebGpu = false;
+              webGpuVerified = true;
+              modelBytes = null;
+              backendLabel = fallback.backendLabel;
+              chunkStems = await runSingleChunk(stereoFlat);
+            } else {
+              throw runErr;
             }
-            const results = await session.run(feeds);
-            const outKeys = session.outputNames.length > 0 ? session.outputNames : Object.keys(results);
-            const freqOut = outKeys.length > 1 ? (results[outKeys[0]].data as Float32Array) : null;
-            const timeOut = outKeys.length > 1
-              ? (results[outKeys[1]].data as Float32Array)
-              : (results[outKeys[0]].data as Float32Array);
+          }
 
-            chunkStems = [];
-            for (let s = 0; s < stemCount; s++) {
-              chunkStems.push(extractHtDemucsTrackWaveform(timeOut, freqOut, s));
-            }
+          if (usedWebGpu && !webGpuVerified) {
+            webGpuVerified = true;
+            modelBytes = null;
+          }
+
+          if (!validateStemChunkFinite(chunkStems)) {
+            throw new Error('AI model produced corrupted (NaN/clipped) audio samples on this device.');
           }
 
           await saveChunkResult(jobId, c, chunkStems);
@@ -474,10 +563,12 @@ export class StemSeparator {
     );
     const wavUrl = URL.createObjectURL(wavBlob);
 
+    let mdxSeparator: MDXSeparator | null = null;
     try {
+      configureOrtWasm();
       const hasWebGpu = await detectWebGpuAvailable();
       const executionProviders: ('webgpu' | 'wasm')[] = hasWebGpu ? ['webgpu', 'wasm'] : ['wasm'];
-      const separator = new MDXSeparator(
+      mdxSeparator = new MDXSeparator(
         {
           modelPath: karaokeSpec.downloadUrl,
           modelName: karaokeSpec.id,
@@ -511,8 +602,8 @@ export class StemSeparator {
         }
       );
 
-      await separator.loadModel();
-      const stemUrls = await separator.separate(wavUrl);
+      await mdxSeparator.loadModel();
+      const stemUrls = await mdxSeparator.separate(wavUrl);
       if (!Array.isArray(stemUrls) || stemUrls.length < 2) {
         return null;
       }
@@ -541,6 +632,12 @@ export class StemSeparator {
       console.warn('Karaoke 2 vocal split skipped:', err);
       return null;
     } finally {
+      try {
+        const internal = mdxSeparator as unknown as { model?: { release?: () => Promise<void> | void } } | null;
+        await internal?.model?.release?.();
+      } catch {
+        // Ignore cleanup errors
+      }
       URL.revokeObjectURL(wavUrl);
     }
   }

@@ -1,8 +1,8 @@
 # Burns 8D Studio
 
-A **100% browser-local modular TypeScript monorepo** for converting music into authentic **binaural 8D spatial audio** — with on-device AI stem isolation (**HT-Demucs 4-stem & 6-stem WebGPU** + optional **Lead/Backing vocal split**), an interactive **2D Polar & 3D Perspective Dome soundstage**, freehand path drawing, live automation recording, curated presets (including *Pentatonix Vocal Circle* and *Billie Eilish Whisper Room*), and studio-grade offline WAV/MP3 export.
+A **100% browser-local modular TypeScript monorepo** for converting music into authentic **binaural 8D spatial audio** — with a local **Projects & Folders Library** (bit-exact 32-bit float stem persistence & auto-restore on refresh), on-device AI stem isolation (**HT-Demucs 4-stem & 6-stem WebGPU** + optional **Lead/Backing vocal split**), an interactive **2D Polar & 3D Perspective Dome soundstage**, freehand path drawing, live automation recording, curated presets (including *Pentatonix Vocal Circle* and *Billie Eilish Whisper Room*), and studio-grade offline WAV/MP3 export.
 
-Zero backend, zero accounts, zero audio uploads. Everything runs locally on your device.
+Zero backend, zero accounts, zero audio uploads. Everything runs and persists locally on your device.
 
 **Live App:** [https://8d-studio.burnshome.uk](https://8d-studio.burnshome.uk)
 

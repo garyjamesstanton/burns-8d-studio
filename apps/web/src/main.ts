@@ -37,14 +37,45 @@ import {
   clearModelCache,
   getCachedModelsSummary,
   importMultiTrackFiles,
+  SEPARATION_MODELS,
   SeparationAbortedError,
   StemSeparator,
 } from '@burns-8d/stem-separator';
 import { SoundstageCanvas } from '@burns-8d/soundstage-ui';
-import { loadCustomPresets, saveCustomPreset, saveLastManifest } from './storage';
+import {
+  createFolder,
+  createProjectFromMultiTrack,
+  createProjectFromSingleFile,
+  deleteFolder,
+  deleteProject,
+  deleteProjectStemVersion,
+  formatBytes,
+  getLastOpenProjectId,
+  getLibraryStorageStats,
+  getProject,
+  listFolders,
+  listProjects,
+  loadCustomPresets,
+  loadProjectVersionAudio,
+  renameFolder,
+  saveCustomPreset,
+  saveLastOpenProjectId,
+  saveProjectStemVersion,
+  updateProjectMeta,
+  type FolderRecord,
+  type SpatialProjectRecord,
+} from './storage';
 
 // --- App State ---
 let projectTitle = 'No Track Loaded';
+let currentProject: SpatialProjectRecord | null = null;
+let activeVersionId = 'original';
+let folders: FolderRecord[] = [];
+let projects: SpatialProjectRecord[] = [];
+let currentFolderId: string | null = null;
+let librarySearchQuery = '';
+let saveDebounceTimer: number | null = null;
+
 let bpm = 120;
 let room: RoomAcousticsConfig = createDefaultRoomAcoustics();
 let stems: StemSpatialConfig[] = [];
@@ -68,6 +99,9 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 const els = {
   projectTitle: $('projectTitle'),
+  saveStatus: $('saveStatus'),
+  btnOpenLibrary: $<HTMLButtonElement>('btnOpenLibrary'),
+  libraryCountBadge: $('libraryCountBadge'),
   inputTrack: $<HTMLInputElement>('inputTrack'),
   inputStems: $<HTMLInputElement>('inputStems'),
   btnLoadDemo: $<HTMLButtonElement>('btnLoadDemo'),
@@ -96,8 +130,21 @@ const els = {
   aiPercent: $('aiPercent'),
   aiProgressFill: $('aiProgressFill'),
   aiProgressDetail: $('aiProgressDetail'),
+  savedStemsCount: $('savedStemsCount'),
+  savedStemsList: $('savedStemsList'),
   cacheStatusText: $('cacheStatusText'),
   btnClearCache: $<HTMLButtonElement>('btnClearCache'),
+
+  libraryModal: $('libraryModal'),
+  btnCloseLibrary: $<HTMLButtonElement>('btnCloseLibrary'),
+  inputLibrarySearch: $<HTMLInputElement>('inputLibrarySearch'),
+  btnNewFolder: $<HTMLButtonElement>('btnNewFolder'),
+  libraryBreadcrumbs: $('libraryBreadcrumbs'),
+  libraryFolders: $('libraryFolders'),
+  libraryProjects: $('libraryProjects'),
+  libraryStorageText: $('libraryStorageText'),
+  inputLibTrack: $<HTMLInputElement>('inputLibTrack'),
+  inputLibStems: $<HTMLInputElement>('inputLibStems'),
 
   selectRoomPreset: $<HTMLSelectElement>('selectRoomPreset'),
   roomPresetDesc: $('roomPresetDesc'),
@@ -292,19 +339,430 @@ function pushStageState(): void {
   });
 }
 
+function setSaveStatus(text: string | null): void {
+  if (!text) {
+    els.saveStatus.hidden = true;
+    return;
+  }
+  els.saveStatus.textContent = text;
+  els.saveStatus.hidden = false;
+}
+
 function persistManifest(): void {
-  void saveLastManifest({
-    schemaVersion: 1,
-    id: 'current-session',
-    title: projectTitle,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    bpm,
-    durationSec: engine.getDuration(),
-    activePresetId,
-    room,
-    stems,
+  if (!currentProject) return;
+  const projectId = currentProject.id;
+  setSaveStatus('Saving…');
+  if (saveDebounceTimer !== null) window.clearTimeout(saveDebounceTimer);
+  saveDebounceTimer = window.setTimeout(() => {
+    void (async () => {
+      try {
+        const latest = await getProject(projectId);
+        if (!latest) return;
+        const nextSpatial = {
+          ...latest.spatialConfigsByVersion,
+          [activeVersionId]: stems.map((s) => ({
+            ...s,
+            position: { ...s.position },
+            motion: { ...s.motion },
+          })),
+        };
+        const updated = await updateProjectMeta(projectId, {
+          bpm,
+          activePresetId,
+          room: { ...room },
+          activeVersionId,
+          spatialConfigsByVersion: nextSpatial,
+        });
+        if (updated && currentProject?.id === projectId) {
+          currentProject = updated;
+          setSaveStatus('Saved locally');
+        }
+      } catch (err) {
+        console.warn('Auto-save failed:', err);
+        setSaveStatus('Save failed');
+      }
+    })();
+  }, 400);
+}
+
+async function refreshLibraryData(): Promise<void> {
+  const [f, p, stats] = await Promise.all([
+    listFolders(),
+    listProjects(),
+    getLibraryStorageStats(),
+  ]);
+  folders = f;
+  projects = p;
+  els.libraryCountBadge.textContent = String(projects.length);
+  const persistLabel = stats.persisted ? 'Persistent storage active' : 'Browser local storage';
+  const quotaPart =
+    stats.quotaBytes && stats.quotaBytes > 0
+      ? ` • ${formatBytes(stats.usageBytes ?? stats.totalBytes)} / ${formatBytes(stats.quotaBytes)}`
+      : '';
+  els.libraryStorageText.textContent = `${stats.projectCount} project${stats.projectCount === 1 ? '' : 's'} (${stats.separatedCount} with AI stems) • Library: ${formatBytes(stats.totalBytes)}${quotaPart} • ${persistLabel}`;
+  if (!els.libraryModal.hidden) {
+    renderLibraryModal();
+  }
+}
+
+function getFolderBreadcrumbChain(folderId: string | null): FolderRecord[] {
+  const chain: FolderRecord[] = [];
+  let cursor = folderId;
+  const seen = new Set<string>();
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor);
+    const f = folders.find((item) => item.id === cursor);
+    if (!f) break;
+    chain.unshift(f);
+    cursor = f.parentId;
+  }
+  return chain;
+}
+
+function renderLibraryModal(): void {
+  // Breadcrumbs
+  els.libraryBreadcrumbs.innerHTML = '';
+  const rootBtn = document.createElement('button');
+  rootBtn.type = 'button';
+  rootBtn.className = `crumb-btn ${currentFolderId === null ? 'current' : ''}`;
+  rootBtn.textContent = 'All Projects';
+  rootBtn.addEventListener('click', () => {
+    currentFolderId = null;
+    renderLibraryModal();
   });
+  els.libraryBreadcrumbs.appendChild(rootBtn);
+
+  const chain = getFolderBreadcrumbChain(currentFolderId);
+  for (const fld of chain) {
+    const sep = document.createElement('span');
+    sep.textContent = '/';
+    els.libraryBreadcrumbs.appendChild(sep);
+
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `crumb-btn ${fld.id === currentFolderId ? 'current' : ''}`;
+    b.textContent = fld.name;
+    b.addEventListener('click', () => {
+      currentFolderId = fld.id;
+      renderLibraryModal();
+    });
+    els.libraryBreadcrumbs.appendChild(b);
+  }
+
+  const q = librarySearchQuery.trim().toLowerCase();
+  const visibleFolders = folders.filter((f) =>
+    q ? f.name.toLowerCase().includes(q) : f.parentId === currentFolderId
+  );
+  const visibleProjects = projects.filter((p) =>
+    q
+      ? p.name.toLowerCase().includes(q) || p.fileName.toLowerCase().includes(q)
+      : p.folderId === currentFolderId
+  );
+
+  // Folders list
+  els.libraryFolders.innerHTML = '';
+  for (const fld of visibleFolders) {
+    const count = projects.filter((p) => p.folderId === fld.id).length;
+    const row = document.createElement('div');
+    row.className = 'folder-row';
+    row.innerHTML = `
+      <div class="folder-info">
+        <div class="folder-name">📁 ${escapeHtml(fld.name)}</div>
+        <div class="project-meta">${count} project${count === 1 ? '' : 's'}</div>
+      </div>
+      <div class="mini-actions">
+        <button type="button" class="mini-btn" data-act="open">Open</button>
+        <button type="button" class="mini-btn" data-act="rename">Rename</button>
+        <button type="button" class="mini-btn danger-btn" data-act="delete">Delete</button>
+      </div>
+    `;
+    const openFn = () => {
+      currentFolderId = fld.id;
+      librarySearchQuery = '';
+      els.inputLibrarySearch.value = '';
+      renderLibraryModal();
+    };
+    row.querySelector('.folder-info')?.addEventListener('click', openFn);
+    row.querySelector('[data-act="open"]')?.addEventListener('click', openFn);
+    row.querySelector('[data-act="rename"]')?.addEventListener('click', async () => {
+      const next = window.prompt('Rename folder:', fld.name);
+      if (!next?.trim()) return;
+      await renameFolder(fld.id, next);
+      await refreshLibraryData();
+    });
+    row.querySelector('[data-act="delete"]')?.addEventListener('click', async () => {
+      if (!window.confirm(`Delete folder "${fld.name}"? Its projects will move up one level.`)) return;
+      await deleteFolder(fld.id);
+      if (currentFolderId === fld.id) currentFolderId = fld.parentId;
+      await refreshLibraryData();
+    });
+    els.libraryFolders.appendChild(row);
+  }
+
+  // Projects list
+  els.libraryProjects.innerHTML = '';
+  if (visibleFolders.length === 0 && visibleProjects.length === 0) {
+    els.libraryProjects.innerHTML = `<div class="empty-state">${
+      q
+        ? 'No matching projects or folders.'
+        : 'No saved projects in this folder yet. Click <strong>New Track</strong> or <strong>Import Stems</strong> below.'
+    }</div>`;
+    return;
+  }
+
+  for (const proj of visibleProjects) {
+    const versionKeys = Object.keys(proj.stemVersions);
+    const activeMeta = proj.stemVersions[proj.activeVersionId];
+    const badgeLabel = activeMeta
+      ? `${activeMeta.stems.length} Stems • ${activeMeta.modelId === 'multitrack' ? 'Multi-Track' : activeMeta.modelId ?? 'AI'}`
+      : versionKeys.length > 0
+        ? `${versionKeys.length} AI version${versionKeys.length === 1 ? '' : 's'} saved`
+        : 'Original Stereo';
+
+    const card = document.createElement('div');
+    card.className = `project-card ${currentProject?.id === proj.id ? 'active' : ''}`;
+    card.innerHTML = `
+      <div class="project-info">
+        <div class="project-name">${escapeHtml(proj.name)}</div>
+        <div class="project-meta">
+          <span class="badge ${activeMeta ? '' : 'subtle'}">${escapeHtml(badgeLabel)}</span>
+          <span>${formatTime(proj.durationSec)}</span>
+          <span>${formatBytes(proj.storageBytes)}</span>
+        </div>
+      </div>
+      <div class="mini-actions">
+        <button type="button" class="mini-btn" data-act="open">${currentProject?.id === proj.id ? 'Loaded' : 'Open'}</button>
+        <button type="button" class="mini-btn" data-act="rename">Rename</button>
+        <button type="button" class="mini-btn" data-act="move">Move</button>
+        <button type="button" class="mini-btn danger-btn" data-act="delete">Delete</button>
+      </div>
+    `;
+    const openFn = () => {
+      void openProjectById(proj.id);
+      els.libraryModal.hidden = true;
+    };
+    card.querySelector('.project-info')?.addEventListener('click', openFn);
+    card.querySelector('[data-act="open"]')?.addEventListener('click', openFn);
+    card.querySelector('[data-act="rename"]')?.addEventListener('click', async () => {
+      const next = window.prompt('Rename project:', proj.name);
+      if (!next?.trim()) return;
+      const updated = await updateProjectMeta(proj.id, { name: next.trim() });
+      if (updated && currentProject?.id === proj.id) {
+        currentProject = updated;
+        projectTitle = updated.name;
+        els.projectTitle.textContent = projectTitle;
+      }
+      await refreshLibraryData();
+    });
+    card.querySelector('[data-act="move"]')?.addEventListener('click', async () => {
+      const options = ['0: All Projects (Root)', ...folders.map((f, i) => `${i + 1}: ${f.name}`)].join('\n');
+      const choice = window.prompt(`Move "${proj.name}" to folder number:\n${options}`, '0');
+      if (choice === null) return;
+      const idx = parseInt(choice.trim(), 10);
+      const targetFolderId = idx > 0 && idx <= folders.length ? folders[idx - 1].id : null;
+      const updated = await updateProjectMeta(proj.id, { folderId: targetFolderId });
+      if (updated && currentProject?.id === proj.id) currentProject = updated;
+      await refreshLibraryData();
+    });
+    card.querySelector('[data-act="delete"]')?.addEventListener('click', async () => {
+      if (!window.confirm(`Delete "${proj.name}" and all its saved AI stems from this device?`)) return;
+      await deleteProject(proj.id);
+      if (currentProject?.id === proj.id) {
+        currentProject = null;
+        await saveLastOpenProjectId(null);
+        setSaveStatus(null);
+      }
+      await refreshLibraryData();
+      renderSavedStemsList();
+    });
+    els.libraryProjects.appendChild(card);
+  }
+}
+
+function renderSavedStemsList(): void {
+  if (!currentProject) {
+    els.savedStemsCount.textContent = '0 saved';
+    els.savedStemsList.innerHTML = `<div class="helper-copy">Load a track or import stems to save audio &amp; separated 32-bit float stems locally.</div>`;
+    return;
+  }
+
+  const versions = Object.values(currentProject.stemVersions).sort((a, b) => b.updatedAt - a.updatedAt);
+  const totalCount = versions.length + (currentProject.sourceType === 'single' ? 1 : 0);
+  els.savedStemsCount.textContent = `${versions.length} AI / multi`;
+  els.savedStemsList.innerHTML = '';
+
+  if (totalCount === 0) {
+    els.savedStemsList.innerHTML = `<div class="helper-copy">No stems saved yet.</div>`;
+    return;
+  }
+
+  if (currentProject.sourceType === 'single') {
+    const isActive = activeVersionId === 'original';
+    const card = document.createElement('div');
+    card.className = `saved-stem-card ${isActive ? 'active' : ''}`;
+    card.innerHTML = `
+      <div class="saved-stem-meta">
+        <div class="saved-stem-title">Original Stereo Mix</div>
+        <div class="saved-stem-sub">Untouched source file</div>
+      </div>
+      <div class="mini-actions">
+        <button type="button" class="mini-btn" data-act="switch" ${isActive ? 'disabled' : ''}>${isActive ? 'Active' : 'Use'}</button>
+      </div>
+    `;
+    card.querySelector('[data-act="switch"]')?.addEventListener('click', () => {
+      void switchStemVersion('original');
+    });
+    els.savedStemsList.appendChild(card);
+  }
+
+  for (const ver of versions) {
+    const isActive = activeVersionId === ver.versionId;
+    const card = document.createElement('div');
+    card.className = `saved-stem-card ${isActive ? 'active' : ''}`;
+    const qLabel = ver.quality === 'high' ? 'High 50%' : ver.quality === 'balanced' ? 'Balanced' : '';
+    const subParts = [`${ver.stems.length} stems`, formatBytes(ver.storageBytes)];
+    if (qLabel) subParts.push(qLabel);
+    card.innerHTML = `
+      <div class="saved-stem-meta">
+        <div class="saved-stem-title">${escapeHtml(ver.label)}</div>
+        <div class="saved-stem-sub">${escapeHtml(subParts.join(' • '))}</div>
+      </div>
+      <div class="mini-actions">
+        <button type="button" class="mini-btn" data-act="switch" ${isActive ? 'disabled' : ''}>${isActive ? 'Active' : 'Use'}</button>
+        <button type="button" class="mini-btn danger-btn" data-act="delete" title="Delete stem version">×</button>
+      </div>
+    `;
+    card.querySelector('[data-act="switch"]')?.addEventListener('click', () => {
+      void switchStemVersion(ver.versionId);
+    });
+    card.querySelector('[data-act="delete"]')?.addEventListener('click', async () => {
+      if (!currentProject) return;
+      if (!window.confirm(`Delete saved stems "${ver.label}"?`)) return;
+      const updated = await deleteProjectStemVersion(currentProject.id, ver.versionId);
+      if (updated) {
+        currentProject = updated;
+        if (activeVersionId === ver.versionId) {
+          await switchStemVersion(updated.activeVersionId);
+        } else {
+          renderSavedStemsList();
+        }
+        await refreshLibraryData();
+      }
+    });
+    els.savedStemsList.appendChild(card);
+  }
+}
+
+async function openProjectById(projectId: string, overrideVersionId?: string): Promise<boolean> {
+  const proj = await getProject(projectId);
+  if (!proj) return false;
+  const targetVer = overrideVersionId ?? proj.activeVersionId;
+  const ctx = engine.getAudioContext();
+  const loaded = await loadProjectVersionAudio(proj.id, targetVer, ctx);
+  if (!loaded) {
+    showToast(`Could not load audio for "${proj.name}".`);
+    return false;
+  }
+
+  currentProject = proj;
+  activeVersionId = loaded.versionId;
+  projectTitle = proj.name;
+  bpm = proj.bpm;
+  room = { ...proj.room };
+  activePresetId = proj.activePresetId;
+  fullMixSourceBuffer = loaded.originalBuffer ?? loaded.entries[0]?.buffer ?? null;
+
+  const savedConfigs = proj.spatialConfigsByVersion[loaded.versionId];
+  loadStemSet(proj.name, loaded.entries, proj.bpm, savedConfigs, proj.room, false);
+  await saveLastOpenProjectId(proj.id);
+  setSaveStatus('Saved locally');
+  renderSavedStemsList();
+  await refreshLibraryData();
+  showToast(`Loaded "${proj.name}" (${loaded.entries.length} ${loaded.entries.length === 1 ? 'track' : 'stems'}).`);
+  return true;
+}
+
+async function switchStemVersion(versionId: string): Promise<void> {
+  if (!currentProject) return;
+  const prevTime = engine.getCurrentTime();
+  const wasPlaying = engine.getIsPlaying();
+  const ok = await openProjectById(currentProject.id, versionId);
+  if (ok) {
+    await updateProjectMeta(currentProject.id, { activeVersionId: versionId });
+    engine.seek(Math.min(prevTime, engine.getDuration()));
+    if (wasPlaying) await engine.play();
+  }
+}
+
+async function handleSingleTrackFile(file: File): Promise<void> {
+  try {
+    const ctx = engine.getAudioContext();
+    const imported = await importMultiTrackFiles([file], ctx);
+    if (imported.length === 0) return;
+
+    fullMixSourceBuffer = imported[0].buffer;
+    const basePreset = getAllPresets().find((p) => p.id === activePresetId) ?? BUILTIN_PRESETS[0];
+    const initConfigs = buildInitialSpatialConfigs(imported, basePreset);
+
+    const saved = await createProjectFromSingleFile({
+      file,
+      folderId: currentFolderId,
+      durationSec: imported[0].buffer.duration,
+      sampleRate: imported[0].buffer.sampleRate,
+      bpm,
+      activePresetId: basePreset.id,
+      room: { ...basePreset.room },
+      initialSpatialConfigs: initConfigs,
+    });
+
+    currentProject = saved;
+    activeVersionId = 'original';
+    await saveLastOpenProjectId(saved.id);
+    loadStemSet(saved.name, imported, bpm, initConfigs, basePreset.room, false);
+    setSaveStatus('Saved locally');
+    renderSavedStemsList();
+    await refreshLibraryData();
+    showToast(`Saved "${saved.name}" locally. Open AI Stems to isolate instruments!`);
+  } catch (err) {
+    showToast(`Failed to decode audio: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function handleMultiTrackFiles(files: File[]): Promise<void> {
+  if (files.length === 0) return;
+  try {
+    const ctx = engine.getAudioContext();
+    const imported = await importMultiTrackFiles(files, ctx);
+    if (imported.length === 0) return;
+
+    fullMixSourceBuffer = imported[0].buffer;
+    const maxDur = Math.max(...imported.map((e) => e.buffer.duration));
+    const basePreset = getAllPresets().find((p) => p.id === activePresetId) ?? BUILTIN_PRESETS[0];
+    const initConfigs = buildInitialSpatialConfigs(imported, basePreset);
+
+    const saved = await createProjectFromMultiTrack({
+      name: `Multi-Track (${imported.length} stems)`,
+      folderId: currentFolderId,
+      entries: imported,
+      durationSec: maxDur,
+      sampleRate: imported[0].buffer.sampleRate,
+      bpm,
+      activePresetId: basePreset.id,
+      room: { ...basePreset.room },
+      initialSpatialConfigs: initConfigs,
+    });
+
+    currentProject = saved;
+    activeVersionId = 'multitrack';
+    await saveLastOpenProjectId(saved.id);
+    loadStemSet(saved.name, imported, bpm, initConfigs, basePreset.room, false);
+    setSaveStatus('Saved locally');
+    renderSavedStemsList();
+    await refreshLibraryData();
+    showToast(`Saved ${imported.length} stems locally in 32-bit float.`);
+  } catch (err) {
+    showToast(`Failed to import stems: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 // --- Waveform & Timeline Rendering ---
@@ -548,16 +1006,10 @@ function applyPreset(preset: SpatialPreset): void {
   showToast(`Applied "${preset.name}"`);
 }
 
-function loadStemSet(
-  title: string,
+function buildInitialSpatialConfigs(
   entries: Array<{ id: string; name: string; role: StemRole; buffer: AudioBuffer }>,
-  nextBpm = bpm
-): void {
-  projectTitle = title;
-  bpm = nextBpm;
-  els.projectTitle.textContent = title;
-  buffers = new Map(entries.map((e) => [e.id, e.buffer]));
-
+  preset: SpatialPreset
+): StemSpatialConfig[] {
   const baseStems: StemSpatialConfig[] = entries.map((e, i) => {
     const angle = (i * 360) / Math.max(1, entries.length);
     return {
@@ -575,10 +1027,28 @@ function loadStemSet(
       automation: [],
     };
   });
+  return applyPresetToStems(baseStems, preset);
+}
+
+function loadStemSet(
+  title: string,
+  entries: Array<{ id: string; name: string; role: StemRole; buffer: AudioBuffer }>,
+  nextBpm = bpm,
+  savedConfigs?: StemSpatialConfig[],
+  savedRoom?: RoomAcousticsConfig,
+  shouldPersist = true
+): void {
+  projectTitle = title;
+  bpm = nextBpm;
+  els.projectTitle.textContent = title;
+  buffers = new Map(entries.map((e) => [e.id, e.buffer]));
 
   const activePreset = getAllPresets().find((p) => p.id === activePresetId) ?? BUILTIN_PRESETS[0];
-  room = { ...activePreset.room };
-  stems = applyPresetToStems(baseStems, activePreset);
+  room = savedRoom ? { ...savedRoom } : { ...activePreset.room };
+  stems =
+    savedConfigs && savedConfigs.length === entries.length
+      ? savedConfigs.map((s) => ({ ...s, position: { ...s.position }, motion: { ...s.motion } }))
+      : buildInitialSpatialConfigs(entries, activePreset);
   selectedStemId = stems[0]?.id ?? null;
   waveformPeaks = computeWaveformPeaks(240);
 
@@ -593,7 +1063,7 @@ function loadStemSet(
   renderInspector();
   renderTimeline();
   pushStageState();
-  persistManifest();
+  if (shouldPersist) persistManifest();
 }
 
 async function refreshCacheStatus(): Promise<void> {
@@ -627,48 +1097,67 @@ document.querySelectorAll<HTMLButtonElement>('.tab').forEach((tab) => {
   });
 });
 
+// Library Modal controls
+els.btnOpenLibrary.addEventListener('click', async () => {
+  await refreshLibraryData();
+  renderLibraryModal();
+  els.libraryModal.hidden = false;
+});
+els.btnCloseLibrary.addEventListener('click', () => {
+  els.libraryModal.hidden = true;
+});
+els.inputLibrarySearch.addEventListener('input', () => {
+  librarySearchQuery = els.inputLibrarySearch.value;
+  renderLibraryModal();
+});
+els.btnNewFolder.addEventListener('click', async () => {
+  const name = window.prompt('New folder name:', '');
+  if (!name?.trim()) return;
+  await createFolder(name, currentFolderId);
+  await refreshLibraryData();
+  showToast(`Created folder "${name.trim()}".`);
+});
+els.inputLibTrack.addEventListener('change', async () => {
+  const file = els.inputLibTrack.files?.[0];
+  els.inputLibTrack.value = '';
+  if (!file) return;
+  els.libraryModal.hidden = true;
+  await handleSingleTrackFile(file);
+});
+els.inputLibStems.addEventListener('change', async () => {
+  const files = Array.from(els.inputLibStems.files ?? []);
+  els.inputLibStems.value = '';
+  if (files.length === 0) return;
+  els.libraryModal.hidden = true;
+  await handleMultiTrackFiles(files);
+});
+
 els.btnLoadDemo.addEventListener('click', async () => {
   const ctx = engine.getAudioContext();
   await engine.resumeContext();
+  currentProject = null;
+  activeVersionId = 'demo';
+  setSaveStatus('Demo (not saved)');
   const demo = createDemoStemBuffers(ctx);
   fullMixSourceBuffer = demo.stems[0].buffer;
-  loadStemSet(demo.title, demo.stems, demo.bpm);
+  loadStemSet(demo.title, demo.stems, demo.bpm, undefined, undefined, false);
+  renderSavedStemsList();
   await engine.play();
   showToast('Playing 5-stem demo! Try switching presets or dragging orbs.');
 });
 
 els.inputTrack.addEventListener('change', async () => {
   const file = els.inputTrack.files?.[0];
+  els.inputTrack.value = '';
   if (!file) return;
-  try {
-    const ctx = engine.getAudioContext();
-    const imported = await importMultiTrackFiles([file], ctx);
-    if (imported.length > 0) {
-      fullMixSourceBuffer = imported[0].buffer;
-      loadStemSet(file.name, imported);
-      showToast(`Loaded "${file.name}". Open AI Stems tab to isolate instruments!`);
-    }
-  } catch (err) {
-    showToast(`Failed to decode audio: ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    els.inputTrack.value = '';
-  }
+  await handleSingleTrackFile(file);
 });
 
 els.inputStems.addEventListener('change', async () => {
   const files = Array.from(els.inputStems.files ?? []);
+  els.inputStems.value = '';
   if (files.length === 0) return;
-  try {
-    const ctx = engine.getAudioContext();
-    const imported = await importMultiTrackFiles(files, ctx);
-    fullMixSourceBuffer = imported[0]?.buffer ?? null;
-    loadStemSet(`Multi-Track (${imported.length} stems)`, imported);
-    showToast(`Imported ${imported.length} stems with auto-assigned roles.`);
-  } catch (err) {
-    showToast(`Failed to import stems: ${err instanceof Error ? err.message : String(err)}`);
-  } finally {
-    els.inputStems.value = '';
-  }
+  await handleMultiTrackFiles(files);
 });
 
 els.btnPlayPause.addEventListener('click', async () => {
@@ -975,6 +1464,9 @@ els.btnRunAi.addEventListener('click', async () => {
   const modelId = els.selectAiModel.value as Exclude<SeparationModelId, 'mdx_karaoke_2'>;
   const quality = els.selectAiQuality.value as SeparationQuality;
   const splitLeadBacking = els.chkSplitLeadBacking.checked;
+  const jobId = currentProject
+    ? `${currentProject.id}:${modelId}:${quality}`
+    : `adhoc:${modelId}:${quality}:${Math.round(srcBuf.duration * 1000)}`;
 
   aiAbortController = new AbortController();
   isAiRunning = true;
@@ -992,6 +1484,7 @@ els.btnRunAi.addEventListener('click', async () => {
       modelId,
       quality,
       splitLeadBacking,
+      jobId,
       resumeFromCheckpoint: true,
       signal: aiAbortController.signal,
       onProgress: (prog) => {
@@ -1002,15 +1495,45 @@ els.btnRunAi.addEventListener('click', async () => {
       },
     });
 
+    const versionId = splitLeadBacking ? `${modelId}_${quality}_split` : `${modelId}_${quality}`;
     const mapped = entries.map((e, i) => ({
-      id: `ai-${e.role}-${i}`,
+      id: `ai-${versionId}-${e.role}-${i}`,
       name: e.name,
       role: e.role,
       buffer: e.buffer,
     }));
-    loadStemSet(`${projectTitle} (${mapped.length} AI Stems)`, mapped, bpm);
+
+    const activePreset = getAllPresets().find((p) => p.id === activePresetId) ?? BUILTIN_PRESETS[0];
+    const nextConfigs = buildInitialSpatialConfigs(mapped, activePreset);
+
+    if (currentProject) {
+      const spec = SEPARATION_MODELS[modelId];
+      const label = `${spec.shortLabel}${splitLeadBacking ? ' + Vocal Split' : ''}`;
+      const updated = await saveProjectStemVersion({
+        projectId: currentProject.id,
+        versionId,
+        label,
+        modelId,
+        quality,
+        splitLeadBacking,
+        entries: mapped,
+        spatialConfigs: nextConfigs,
+      });
+      if (updated) {
+        currentProject = updated;
+        activeVersionId = versionId;
+        await saveLastOpenProjectId(updated.id);
+        setSaveStatus('Saved locally');
+      }
+      loadStemSet(currentProject.name, mapped, bpm, nextConfigs, activePreset.room, false);
+      renderSavedStemsList();
+      await refreshLibraryData();
+      showToast(`Isolated & saved ${mapped.length} lossless 32-bit float stems locally!`);
+    } else {
+      loadStemSet(`${projectTitle} (${mapped.length} AI Stems)`, mapped, bpm, nextConfigs, activePreset.room, false);
+      showToast(`Isolated ${mapped.length} stems cleanly on your device!`);
+    }
     await refreshCacheStatus();
-    showToast(`Isolated ${mapped.length} stems cleanly on your device!`);
   } catch (err) {
     if (err instanceof SeparationAbortedError) {
       if (err.reason === 'pause') {
@@ -1132,7 +1655,18 @@ async function init(): Promise<void> {
   renderStemList();
   renderInspector();
   renderTimeline();
-  await refreshCacheStatus();
+  renderSavedStemsList();
+  await Promise.all([refreshCacheStatus(), refreshLibraryData()]);
+
+  // Auto-restore the last opened local project (and its saved AI stems) on refresh
+  const lastId = await getLastOpenProjectId();
+  if (lastId) {
+    try {
+      await openProjectById(lastId);
+    } catch (err) {
+      console.warn('Could not auto-restore last project:', err);
+    }
+  }
 }
 
 void init();
