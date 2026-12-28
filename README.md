@@ -4,6 +4,8 @@ A **100% browser-local modular TypeScript monorepo** for converting music into a
 
 Zero backend, zero accounts, zero audio uploads. Everything runs locally on your device.
 
+**Live App:** [https://burns-8d-studio.pages.dev](https://burns-8d-studio.pages.dev)
+
 > **🎧 Listening Tip:** True binaural HRTF localization requires **stereo headphones or earbuds**. Standard speakers blur interaural arrival cues.
 
 ---
